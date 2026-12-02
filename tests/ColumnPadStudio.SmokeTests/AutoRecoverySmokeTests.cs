@@ -18,6 +18,7 @@ internal static class AutoRecoverySmokeTests
         await CheckCleanCloseCancellationAsync(tests);
         await CheckCancelledCloseResumeAsync(tests);
         CheckRecoveryStoreCancellation(tests);
+        CheckRecoveryStoreNullManifestEntry(tests);
     }
 
     private static async Task CheckSnapshotSerializationAsync(SmokeTestContext tests)
@@ -227,6 +228,39 @@ internal static class AutoRecoverySmokeTests
                 Directory.Delete(recoveryRoot, recursive: true);
             if (Directory.Exists(failedActivationRoot))
                 Directory.Delete(failedActivationRoot, recursive: true);
+        }
+    }
+
+    private static void CheckRecoveryStoreNullManifestEntry(SmokeTestContext tests)
+    {
+        var recoveryRoot = Path.Combine(Path.GetTempPath(), $"columnpad-recovery-manifest-{Guid.NewGuid():N}");
+        try
+        {
+            var originalWorkspace = new WorkspaceRecoveryWorkspace(
+                "Original",
+                """{"Columns":[{"Text":"older notes"}]}""",
+                null,
+                SaveFileKind.Layout,
+                IsDirty: true,
+                RequiresSaveAsBeforeOverwrite: false);
+            WorkspaceRecoveryStore.Save([originalWorkspace], 0, recoveryRoot);
+            WorkspaceRecoveryStore.Save([originalWorkspace with { Name = "Newer" }], 0, recoveryRoot);
+
+            var currentGeneration = File.ReadAllText(Path.Combine(recoveryRoot, "current-generation.txt")).Trim();
+            var manifestPath = Path.Combine(recoveryRoot, currentGeneration, "manifest.json");
+            var manifest = JsonNode.Parse(File.ReadAllText(manifestPath))!.AsObject();
+            manifest["Workspaces"]!.AsArray()[0] = null;
+            File.WriteAllText(manifestPath, manifest.ToJsonString());
+
+            tests.Check(
+                WorkspaceRecoveryStore.TryLoad(out var snapshot, recoveryRoot) &&
+                snapshot.Workspaces.Count == 1 &&
+                snapshot.Workspaces[0] == originalWorkspace,
+                "A null manifest entry should reject the current generation and restore the previous complete snapshot.");
+        }
+        finally
+        {
+            WorkspaceRecoveryStore.Clear(recoveryRoot);
         }
     }
 

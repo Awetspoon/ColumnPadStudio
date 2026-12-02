@@ -253,7 +253,7 @@ public static class WorkspaceRecoveryStore
             var workspaces = new List<WorkspaceRecoveryWorkspace>(manifest.Workspaces.Count);
             foreach (var entry in manifest.Workspaces)
             {
-                if (!IsSafeWorkspaceFileName(entry.FileName))
+                if (entry is null || !IsSafeWorkspaceFileName(entry.FileName))
                     return false;
 
                 var filePath = Path.Combine(directory, entry.FileName);
