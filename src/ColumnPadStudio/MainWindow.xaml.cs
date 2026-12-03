@@ -139,7 +139,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             InitializeDefaultWorkspace();
 
         DataContext = this;
-        if (!string.IsNullOrWhiteSpace(preferencesWarning))
+        if (_preserveUnrestoredRecovery)
+            ActiveVm.StatusText = PreservedRecoveryWarning;
+        else if (!string.IsNullOrWhiteSpace(preferencesWarning))
             ActiveVm.StatusText = preferencesWarning;
 
         _autoSaveTimer.Tick += AutoSaveTimer_Tick;

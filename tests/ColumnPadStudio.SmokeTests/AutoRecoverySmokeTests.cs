@@ -19,6 +19,7 @@ internal static class AutoRecoverySmokeTests
         await CheckCancelledCloseResumeAsync(tests);
         CheckRecoveryStoreCancellation(tests);
         CheckRecoveryStoreNullManifestEntry(tests);
+        CheckRecoveryStoreValidatesLayoutsBeforeSelection(tests);
     }
 
     private static async Task CheckSnapshotSerializationAsync(SmokeTestContext tests)
@@ -261,6 +262,46 @@ internal static class AutoRecoverySmokeTests
         finally
         {
             WorkspaceRecoveryStore.Clear(recoveryRoot);
+        }
+    }
+
+    private static void CheckRecoveryStoreValidatesLayoutsBeforeSelection(SmokeTestContext tests)
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"columnpad-recovery-invalid-layout-{Guid.NewGuid():N}");
+        try
+        {
+            var valid = new MainViewModel().ToLayoutJson();
+            var original = new WorkspaceRecoveryWorkspace("Older", valid, null, SaveFileKind.Layout, true, false);
+            WorkspaceRecoveryStore.Save([original], 0, root);
+            var pointer = Path.Combine(root, "current-generation.txt");
+            var older = Path.Combine(root, File.ReadAllText(pointer).Trim(), "workspace-1.columnpad.json");
+            WorkspaceRecoveryStore.Save(
+                [original with { Name = "Newest" }, original with { Name = "Damaged", LayoutJson = "{" }], 1, root);
+            var newestPointer = File.ReadAllText(pointer);
+            var newest = Path.Combine(root, newestPointer.Trim(), "workspace-2.columnpad.json");
+
+            static bool CanOpen(WorkspaceRecoverySnapshot candidate) =>
+                candidate.Workspaces.All(workspace =>
+                    new MainViewModel().LoadRecoverySnapshot(workspace, preserveCurrentTheme: true));
+
+            tests.Check(
+                WorkspaceRecoveryStore.TryLoadValidated(CanOpen, out var snapshot, root) &&
+                snapshot.ActiveWorkspaceIndex == 0 && snapshot.Workspaces.SequenceEqual([original]),
+                "A damaged layout must reject the whole newest snapshot in favour of the previous usable one.");
+            tests.Check(
+                File.ReadAllText(pointer) == newestPointer && File.ReadAllText(older) == valid && File.ReadAllText(newest) == "{",
+                "Selecting a fallback must not modify any recovery files.");
+
+            File.WriteAllText(older, "{");
+            tests.Check(
+                !WorkspaceRecoveryStore.TryLoadValidated(CanOpen, out var failed, root) && failed.Workspaces.Count == 0 &&
+                File.ReadAllText(pointer) == newestPointer && Directory.GetDirectories(root, "generation-*").Length == 2 &&
+                File.ReadAllText(older) == "{" && File.ReadAllText(newest) == "{",
+                "A failed recovery must report no snapshot and retain both generations for later recovery.");
+        }
+        finally
+        {
+            WorkspaceRecoveryStore.Clear(root);
         }
     }
 
