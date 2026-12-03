@@ -9,35 +9,73 @@ namespace ColumnPadStudio;
 
 public partial class MainWindow
 {
+    private const string PreservedRecoveryWarning =
+        "Recovery copies were kept because they could not be opened. Auto-recovery is paused; save new work manually.";
+    private bool _preserveUnrestoredRecovery;
+
     private bool TryOfferAutoRecovery()
     {
+        var prepared = new List<(WorkspaceRecoveryWorkspace Entry, MainViewModel ViewModel)>();
         try
         {
-            if (!WorkspaceRecoveryStore.TryLoad(out var snapshot))
+            if (!WorkspaceRecoveryStore.TryLoadValidated(
+                    candidate => TryPrepareRecovery(candidate, prepared), out var snapshot))
+            {
+                _preserveUnrestoredRecovery = Directory.Exists(WorkspaceRecoveryStore.RecoveryDirectory);
                 return false;
+            }
 
             var localTime = snapshot.SavedUtc.ToLocalTime();
             var workspaceText = snapshot.Workspaces.Count == 1
                 ? "1 workspace"
                 : $"{snapshot.Workspaces.Count} workspaces";
-            var msg = $"Auto-recovery data for {workspaceText} from {localTime:yyyy-MM-dd HH:mm:ss} was found.{Environment.NewLine}{Environment.NewLine}Restore it now?";
+            var msg = $"Auto-recovery data for {workspaceText} from {localTime:yyyy-MM-dd HH:mm:ss} was found."
+                + $"{Environment.NewLine}{Environment.NewLine}Restore it now? Choose No to discard these recovery copies.";
             var result = MessageBox.Show(this, msg, "ColumnPad Recovery", MessageBoxButton.YesNo, MessageBoxImage.Question);
 
-            if (result == MessageBoxResult.Yes && RestoreAutoRecovery(snapshot))
+            if (result == MessageBoxResult.Yes)
+            {
+                RestoreAutoRecovery(snapshot, prepared);
                 return true;
+            }
 
-            WorkspaceRecoveryStore.TryClear();
+            // Only an explicit discard may clear a snapshot that was not restored.
+            _preserveUnrestoredRecovery = !WorkspaceRecoveryStore.TryClear();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            WorkspaceRecoveryStore.TryClear();
+            _preserveUnrestoredRecovery = true;
         }
 
         return false;
     }
 
+    private bool TryPrepareRecovery(
+        WorkspaceRecoverySnapshot snapshot,
+        List<(WorkspaceRecoveryWorkspace Entry, MainViewModel ViewModel)> prepared)
+    {
+        prepared.Clear();
+        foreach (var workspace in snapshot.Workspaces)
+        {
+            var vm = new MainViewModel();
+            ApplyAppThemePreference(vm);
+            if (!vm.LoadRecoverySnapshot(workspace, preserveCurrentTheme: true))
+            {
+                prepared.Clear();
+                return false;
+            }
+
+            prepared.Add((workspace, vm));
+        }
+
+        return prepared.Count > 0;
+    }
+
     private void AutoSaveTimer_Tick(object? sender, EventArgs e)
     {
+        if (_preserveUnrestoredRecovery)
+            return;
+
         try
         {
             PersistWidthsFromGrid();
@@ -93,7 +131,8 @@ public partial class MainWindow
         if (IsCrashRecoveryPreservationRequested())
             return;
 
-        await Task.Run(() => WorkspaceRecoveryStore.TryClear(cancellationToken: clearCancellationToken));
+        if (!_preserveUnrestoredRecovery)
+            await Task.Run(() => WorkspaceRecoveryStore.TryClear(cancellationToken: clearCancellationToken));
 
         lock (_recoveryLifecycleGate)
         {
@@ -132,17 +171,13 @@ public partial class MainWindow
         _autoRecoveryWriter.StopAcceptingWithoutCancellation();
     }
 
-    private bool RestoreAutoRecovery(WorkspaceRecoverySnapshot snapshot)
+    private void RestoreAutoRecovery(
+        WorkspaceRecoverySnapshot snapshot,
+        IReadOnlyList<(WorkspaceRecoveryWorkspace Entry, MainViewModel ViewModel)> prepared)
     {
         Workspaces.Clear();
-
-        foreach (var workspace in snapshot.Workspaces)
+        foreach (var (workspace, vm) in prepared)
         {
-            var vm = new MainViewModel();
-            ApplyAppThemePreference(vm);
-            if (!vm.LoadRecoverySnapshot(workspace, preserveCurrentTheme: true))
-                continue;
-
             var restoredWorkspace = CreateWorkspace(workspace.Name, vm);
             restoredWorkspace.LastMultiColumnCount = workspace.LastMultiColumnCount;
             restoredWorkspace.MarkSessionClean();
@@ -150,16 +185,12 @@ public partial class MainWindow
                 restoredWorkspace.ForceSessionDirty();
         }
 
-        if (Workspaces.Count == 0)
-            return false;
-
         var activeIndex = Math.Clamp(snapshot.ActiveWorkspaceIndex, 0, Workspaces.Count - 1);
         ActiveWorkspace = Workspaces[activeIndex];
         WorkspaceTabs.SelectedItem = ActiveWorkspace;
         ActiveVm.StatusText = Workspaces.Count == 1
             ? "Recovered 1 workspace."
             : $"Recovered {Workspaces.Count} workspaces.";
-        return true;
     }
 
     private CapturedRecoverySnapshot? CaptureAutoRecoverySnapshot()

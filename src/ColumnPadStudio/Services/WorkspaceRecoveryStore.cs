@@ -118,8 +118,15 @@ public static class WorkspaceRecoveryStore
         }
     }
 
-    public static bool TryLoad(out WorkspaceRecoverySnapshot snapshot, string? recoveryDirectory = null)
+    public static bool TryLoad(out WorkspaceRecoverySnapshot snapshot, string? recoveryDirectory = null) =>
+        TryLoadValidated(static _ => true, out snapshot, recoveryDirectory);
+
+    public static bool TryLoadValidated(
+        Func<WorkspaceRecoverySnapshot, bool> acceptsSnapshot,
+        out WorkspaceRecoverySnapshot snapshot,
+        string? recoveryDirectory = null)
     {
+        ArgumentNullException.ThrowIfNull(acceptsSnapshot);
         snapshot = new WorkspaceRecoverySnapshot(DateTime.MinValue, 0, Array.Empty<WorkspaceRecoveryWorkspace>());
 
         var root = GetRecoveryDirectory(recoveryDirectory);
@@ -128,12 +135,22 @@ public static class WorkspaceRecoveryStore
 
         foreach (var generationDirectory in GetGenerationCandidates(root))
         {
-            if (TryLoadSnapshot(generationDirectory, requireCompleteSnapshot: true, out snapshot))
+            if (TryLoadSnapshot(generationDirectory, requireCompleteSnapshot: true, out var candidate)
+                && acceptsSnapshot(candidate))
+            {
+                snapshot = candidate;
                 return true;
+            }
         }
 
         // Version 1 stored its manifest and workspace files directly in the root.
-        return TryLoadSnapshot(root, requireCompleteSnapshot: false, out snapshot);
+        if (TryLoadSnapshot(root, requireCompleteSnapshot: false, out var legacy) && acceptsSnapshot(legacy))
+        {
+            snapshot = legacy;
+            return true;
+        }
+
+        return false;
     }
 
     public static void Clear(
@@ -253,7 +270,7 @@ public static class WorkspaceRecoveryStore
             var workspaces = new List<WorkspaceRecoveryWorkspace>(manifest.Workspaces.Count);
             foreach (var entry in manifest.Workspaces)
             {
-                if (!IsSafeWorkspaceFileName(entry.FileName))
+                if (entry is null || !IsSafeWorkspaceFileName(entry.FileName))
                     return false;
 
                 var filePath = Path.Combine(directory, entry.FileName);
