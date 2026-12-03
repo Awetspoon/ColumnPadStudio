@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [v2.5.1] - 2026-12-03
+
+### Fixed
+- Skip incomplete or unreadable recovery snapshots and try the previous usable copy.
+- Preserve recovery files if no usable copy can be restored. ColumnPad shows when auto-recovery is paused and new work should be saved manually.
+
 ## [v2.5.0] - 2026-08-07
 
 ### Added
